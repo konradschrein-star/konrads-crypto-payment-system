@@ -1,0 +1,24 @@
+services:
+  schreiner-pay:
+    build: .
+    container_name: schreiner-pay
+    ports:
+      - "8000:8000"
+    environment:
+      SCHREINER_PAY_MERCHANT_NAME: "${SCHREINER_PAY_MERCHANT_NAME:-Acme Commerce}"
+      SCHREINER_PAY_BASE_URL: "${SCHREINER_PAY_BASE_URL:-http://localhost:8000}"
+      SCHREINER_PAY_DB_PATH: "/data/schreiner-pay.db"
+      # Demo watch-only BIP-44 public keys for instant local testing.
+      # Replace with your own hardware wallet xpubs before taking live payments.
+      SCHREINER_PAY_EVM_XPUB: "${SCHREINER_PAY_EVM_XPUB:-xpub6DCoCpSuQZB2jawqnGMEPS63ePKWkwWPH4TU45Q7LPXWuNd8TMtVxRrgjtEshuqpK3mdhaWHPFsBngh5GFZaM6si3yZdUsT8ddYM3PwnATt}"
+      SCHREINER_PAY_TRON_XPUB: "${SCHREINER_PAY_TRON_XPUB:-xpub6D1AabNHCupeiLM65ZR9UStMhJ1vCpyV4XbZdyhMZBiJXALQtmn9p42VTQckoHVn8WNqS7dqnJokZHAHcHGoaQgmv8D45oNUKx6DZMNZBCd}"
+      SCHREINER_PAY_SOLANA_RECIPIENT: "${SCHREINER_PAY_SOLANA_RECIPIENT:-CBnQHUNVvgAj6eZGYPfnjQhhWZCifKD2W2vj9AscxbCX}"
+      SCHREINER_PAY_WEBHOOK_SECRET: "${SCHREINER_PAY_WEBHOOK_SECRET:-schreiner-pay-dev-webhook-secret-change-me}"
+      SCHREINER_PAY_DEFAULT_WEBHOOK_URL: "${SCHREINER_PAY_DEFAULT_WEBHOOK_URL:-}"
+      SCHREINER_PAY_API_KEY: "${SCHREINER_PAY_API_KEY:-}"
+    volumes:
+      - schreiner_pay_data:/data
+    restart: unless-stopped
+
+volumes:
+  schreiner_pay_data:
