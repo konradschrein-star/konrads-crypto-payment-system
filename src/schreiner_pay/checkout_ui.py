@@ -65,7 +65,12 @@ def _truncate_middle(value: str, head: int = 8, tail: int = 6) -> str:
     return f"{value[:head]}...{value[-tail:]}"
 
 
-def render_checkout_html(checkout: dict[str, Any], merchant_name: str) -> str:
+def render_checkout_html(
+    checkout: dict[str, Any],
+    merchant_name: str,
+    *,
+    demo_mode: bool = False,
+) -> str:
     """Render the complete self-contained HTML page for a checkout."""
     spec = get_chain(checkout["chain"])
     token = spec.get_token(checkout["asset"])
@@ -166,12 +171,54 @@ def render_checkout_html(checkout: dict[str, Any], merchant_name: str) -> str:
     safe_tx_short = html.escape(_truncate_middle(str(tx_hash), 10, 8)) if tx_hash else ""
     safe_tx_url = html.escape(str(explorer_url), quote=True) if explorer_url else "#"
 
+    demo_bar_html = ""
+    demo_script_js = ""
+    if demo_mode and status not in ("confirmed", "expired"):
+        demo_bar_html = (
+            '<div class="demo-bar" id="demo-bar">'
+            '<span class="demo-label">Sandbox mode active</span>'
+            '<button type="button" class="copy-btn" id="demo-sim-btn">'
+            "Simulate on-chain settlement"
+            "</button>"
+            "</div>"
+        )
+        demo_script_js = """
+      // Demo-mode on-chain settlement simulator
+      const demoBtn = document.getElementById("demo-sim-btn");
+      const demoBar = document.getElementById("demo-bar");
+      if (demoBtn) {
+        demoBtn.addEventListener("click", async function () {
+          demoBtn.disabled = true;
+          demoBtn.textContent = "Simulating...";
+          try {
+            const res = await fetch(
+              "/api/v1/demo/checkouts/" + encodeURIComponent(state.checkout_id) + "/simulate",
+              { method: "POST" }
+            );
+            if (res.ok) {
+              const data = await res.json();
+              Object.assign(state, data);
+              renderState(state);
+              updateCountdown();
+              if (state.status === "confirmed" && demoBar) {
+                demoBar.classList.add("hidden");
+              }
+            }
+          } catch (e) {
+          } finally {
+            demoBtn.disabled = false;
+            demoBtn.textContent = "Simulate on-chain settlement";
+          }
+        });
+      }"""
+
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Pay {safe_amount} {safe_asset} on {safe_chain} - {safe_merchant}</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2308090A'/%3E%3Cpath d='M16 6l8 3.5V16c0 5.1-3.4 8.6-8 10-4.6-1.4-8-4.9-8-10V9.5L16 6z' fill='none' stroke='%237A94B0' stroke-width='2'/%3E%3Cpath d='M12.5 16l2.5 2.5 4.5-5' fill='none' stroke='%2393C2A6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <style>
     :root {{
       --bg: #FCFCFC;
@@ -182,6 +229,7 @@ def render_checkout_html(checkout: dict[str, Any], merchant_name: str) -> str:
       --muted: #5C6470;
       --ac: #4F6782;
       --ac-hover: #3F546C;
+      --ac-fg: #FFFFFF;
       --ac-soft: rgba(79, 103, 130, 0.10);
       --good: #2F6A4C;
       --good-soft: rgba(47, 106, 76, 0.11);
@@ -204,6 +252,7 @@ def render_checkout_html(checkout: dict[str, Any], merchant_name: str) -> str:
         --muted: #8E97A4;
         --ac: #7A94B0;
         --ac-hover: #90A8C2;
+        --ac-fg: #08090A;
         --ac-soft: rgba(122, 148, 176, 0.14);
         --good: #93C2A6;
         --good-soft: rgba(147, 194, 166, 0.14);
@@ -459,7 +508,7 @@ def render_checkout_html(checkout: dict[str, Any], merchant_name: str) -> str:
     .primary-btn {{
       background: var(--ac);
       border: 1px solid var(--ac);
-      color: #FFFFFF;
+      color: var(--ac-fg);
     }}
     .primary-btn:hover {{ background: var(--ac-hover); border-color: var(--ac-hover); }}
     .secondary-btn {{
@@ -578,6 +627,25 @@ def render_checkout_html(checkout: dict[str, Any], merchant_name: str) -> str:
     }}
     .accel-msg.error {{ color: var(--danger); }}
     .accel-msg.ok {{ color: var(--good); }}
+    .demo-bar {{
+      margin-top: 12px;
+      width: 100%;
+      max-width: 460px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: 1px dashed var(--ln);
+      background: var(--surface);
+      font-size: 12px;
+      color: var(--muted);
+    }}
+    .demo-label {{
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+    }}
     .footer {{
       padding: 13px 20px;
       border-top: 1px solid var(--ln);
@@ -702,6 +770,7 @@ def render_checkout_html(checkout: dict[str, Any], merchant_name: str) -> str:
         <span>Zero server keys</span>
       </footer>
     </section>
+    {demo_bar_html}
   </main>
 
   <script>
@@ -853,6 +922,7 @@ def render_checkout_html(checkout: dict[str, Any], merchant_name: str) -> str:
           }}
         }});
       }}
+      {demo_script_js}
     }})();
   </script>
 </body>

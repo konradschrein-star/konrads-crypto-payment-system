@@ -16,6 +16,9 @@ services:
       SCHREINER_PAY_WEBHOOK_SECRET: "${SCHREINER_PAY_WEBHOOK_SECRET:-schreiner-pay-dev-webhook-secret-change-me}"
       SCHREINER_PAY_DEFAULT_WEBHOOK_URL: "${SCHREINER_PAY_DEFAULT_WEBHOOK_URL:-}"
       SCHREINER_PAY_API_KEY: "${SCHREINER_PAY_API_KEY:-}"
+      # Enable the /sandbox interactive settlement simulator for local evaluation (set false in production)
+      SCHREINER_PAY_DEMO_MODE: "${SCHREINER_PAY_DEMO_MODE:-true}"
+      SCHREINER_PAY_ALLOW_PRIVATE_WEBHOOKS: "${SCHREINER_PAY_ALLOW_PRIVATE_WEBHOOKS:-false}"
     volumes:
       - schreiner_pay_data:/data
     restart: unless-stopped

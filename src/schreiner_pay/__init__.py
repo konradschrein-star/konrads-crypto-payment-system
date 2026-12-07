@@ -1,6 +1,6 @@
 """Schreiner Payment System: self-custodial, watch-only multi-chain crypto checkout."""
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 from schreiner_pay.hd import (
     ExtendedPublicKey,

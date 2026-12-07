@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "schreiner-payment-system"
-version = "1.0.0"
+version = "1.1.0"
 description = "Self-custodial, watch-only multi-chain USDC/USDT crypto payment system with SQLite WAL, async on-chain watchers, real-time SSE, and signed webhooks."
 readme = "README.md"
 license = { text = "MIT" }

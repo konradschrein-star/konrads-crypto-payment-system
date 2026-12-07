@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS checkouts (
     webhook_url TEXT,
     return_url TEXT,
     metadata_json TEXT NOT NULL DEFAULT '{}',
+    idempotency_key TEXT,
+    idempotency_fingerprint TEXT,
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL,
     confirmed_at TEXT,
@@ -77,6 +79,8 @@ CREATE INDEX IF NOT EXISTS idx_checkouts_deposit_address
     ON checkouts(deposit_address);
 CREATE INDEX IF NOT EXISTS idx_checkouts_solana_reference
     ON checkouts(solana_reference);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_checkouts_idempotency_key
+    ON checkouts(idempotency_key) WHERE idempotency_key IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS claimed_txs (
     tx_hash TEXT PRIMARY KEY,
@@ -164,6 +168,18 @@ class Database:
     def _init_schema(self) -> None:
         with self._lock:
             self._conn.executescript(_SCHEMA_SQL)
+            cols = {
+                str(r["name"])
+                for r in self._conn.execute("PRAGMA table_info(checkouts)").fetchall()
+            }
+            if "idempotency_key" not in cols:
+                self._conn.execute("ALTER TABLE checkouts ADD COLUMN idempotency_key TEXT")
+            if "idempotency_fingerprint" not in cols:
+                self._conn.execute("ALTER TABLE checkouts ADD COLUMN idempotency_fingerprint TEXT")
+            self._conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_checkouts_idempotency_key "
+                "ON checkouts(idempotency_key) WHERE idempotency_key IS NOT NULL"
+            )
 
     def close(self) -> None:
         with self._lock:
@@ -259,6 +275,8 @@ class Database:
         return_url: str | None,
         metadata: dict[str, Any],
         expires_in_seconds: int,
+        idempotency_key: str | None = None,
+        idempotency_fingerprint: str | None = None,
     ) -> dict[str, Any]:
         now_dt = utc_now()
         now = utc_iso(now_dt)
@@ -274,12 +292,14 @@ class Database:
                         deposit_address, derivation_index, derivation_path, solana_reference,
                         payment_uri, status, confirmations, required_confirmations,
                         tx_hash, received_minor, webhook_url, return_url, metadata_json,
+                        idempotency_key, idempotency_fingerprint,
                         created_at, expires_at, confirmed_at, updated_at
                     ) VALUES (
                         ?, ?, ?, ?, ?, ?,
                         ?, ?, ?, ?,
                         ?, 'pending', 0, ?,
                         NULL, '0', ?, ?, ?,
+                        ?, ?,
                         ?, ?, NULL, ?
                     )
                     """,
@@ -299,6 +319,8 @@ class Database:
                         webhook_url,
                         return_url,
                         metadata_json,
+                        idempotency_key,
+                        idempotency_fingerprint,
                         now,
                         expires_at,
                         now,
@@ -318,6 +340,13 @@ class Database:
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM checkouts WHERE id = ?", (checkout_id,)
+            ).fetchone()
+            return _row_to_checkout(row) if row is not None else None
+
+    def get_checkout_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM checkouts WHERE idempotency_key = ?", (idempotency_key,)
             ).fetchone()
             return _row_to_checkout(row) if row is not None else None
 

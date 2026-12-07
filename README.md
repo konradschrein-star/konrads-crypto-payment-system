@@ -4,6 +4,18 @@ Zero private keys. Zero third-party custody. Zero external databases. Six settle
 
 Schreiner Payment System is a standalone, production-grade Python/FastAPI checkout engine that lets any merchant accept **official Circle USDC and Tether USDT** directly into their own hardware wallet or cold treasury across **Base, Arbitrum, Ethereum, Polygon, Solana, and Tron**, backed by a single **SQLite WAL** file, background async on-chain watchers, real-time **Server-Sent Events (SSE)**, and a durable **HMAC-SHA256 webhook outbox**.
 
+Part of the [Schreiner Content Systems](https://schreinercontentsystems.com/systems/schreiner-payment-system) open-source stack.
+
+## Self-Hosted UI Preview
+
+| Hosted Checkout (Dark Mode) | Live SSE Confirmed (Light Mode) |
+| :---: | :---: |
+| ![Hosted Checkout Dark](docs/assets/checkout-dark.png) | ![Hosted Checkout Confirmed Light](docs/assets/checkout-confirmed-light.png) |
+
+### Interactive Watch-Only Sandbox (`GET /sandbox`)
+
+![Watch-Only Sandbox](docs/assets/sandbox-dark.png)
+
 ## Architecture
 
 ```mermaid
@@ -31,7 +43,8 @@ flowchart LR
   - **Optional TX Accelerator**: `POST /api/v1/checkouts/{id}/tx` lets impatient buyers paste a tx hash for immediate on-chain verification.
 - **Anti-Spoof Official Contracts (`src/schreiner_pay/chains.py`)**: Hardcodes official Circle USDC and Tether USDT contracts/mints per network and rejects counterfeit tokens with `HTTP 422`.
 - **Global `tx_hash` Anti-Replay Lock (`src/schreiner_pay/db.py`)**: Single-file SQLite WAL database enforcing `claimed_txs(tx_hash TEXT PRIMARY KEY)` inside serialized transactions (`HTTP 409 Conflict` on replay).
-- **Zero-Build Hosted Checkout UI (`GET /pay/{checkout_id}`)**: Served directly by FastAPI with light/dark neutral surfaces, pure-Python ISO-18004 inline SVG QR codes (EIP-681 & Solana Pay URIs), 1-click copy controls, live SSE confirmation progress bar, and block explorer links.
+- **Zero-Build Hosted Checkout UI (`GET /pay/{checkout_id}`) & Sandbox (`GET /sandbox`)**: Served directly by FastAPI with light/dark neutral surfaces, pure-Python ISO-18004 inline SVG QR codes (EIP-681 & Solana Pay URIs), 1-click copy controls, live SSE confirmation progress bar, and an opt-in local demo settlement simulator (`SCHREINER_PAY_DEMO_MODE=true`).
+- **Idempotent Checkout Creation & SSRF Guard**: Supports `Idempotency-Key` headers (replays without incrementing HD indices; rejects parameter mismatches with `HTTP 409`), enforces HTTP security headers, and blocks private/loopback/metadata webhook SSRF targets by default.
 - **Durable Signed Webhook Outbox (`src/schreiner_pay/webhooks.py`)**: Transactional SQLite outbox with `X-Schreiner-Pay-Signature` (HMAC-SHA256) + `X-Schreiner-Pay-Timestamp`, exponential backoff retries, dead-letter queue, and one-click replay endpoint.
 - **Prometheus Observability**: Native `/metrics` exposition covering created/confirmed/expired checkouts, blocked replays, rejected counterfeit tokens, watcher scans, webhook outcomes, active checkouts, and live SSE connections.
 
@@ -45,7 +58,7 @@ cd konrads-crypto-payment-system
 docker compose up --build
 ```
 
-The server starts on `http://localhost:8000` with demo watch-only BIP-44 public keys pre-configured for local evaluation.
+The server starts on `http://localhost:8000` with demo watch-only BIP-44 public keys and the interactive sandbox enabled. Open **`http://localhost:8000/sandbox`** in your browser to create a Base/Solana/Arbitrum/Tron checkout and click **Simulate on-chain settlement** to watch live SSE confirmations in real time.
 
 ### Option B: Local Python 3.11+
 
@@ -56,15 +69,22 @@ python -m pip install -e ".[dev]"
 
 # Copy demo watch-only config (or export SCHREINER_PAY_EVM_XPUB / SCHREINER_PAY_SOLANA_RECIPIENT)
 cp .env.example .env
+schreiner-pay check-config
 uvicorn schreiner_pay.app:create_app --factory --host 0.0.0.0 --port 8000
 ```
 
-Preview derived watch-only addresses directly from the CLI before deploying:
+Preview derived watch-only addresses or validate webhook signatures directly from the CLI:
 
 ```bash
 schreiner-pay derive-preview --family evm --count 3 \
   --xpub xpub6DCoCpSuQZB2jawqnGMEPS63ePKWkwWPH4TU45Q7LPXWuNd8TMtVxRrgjtEshuqpK3mdhaWHPFsBngh5GFZaM6si3yZdUsT8ddYM3PwnATt
+
+schreiner-pay check-config --json
 ```
+
+Runnable merchant examples ship in [`examples/`](examples/):
+- [`examples/python_fastapi_merchant.py`](examples/python_fastapi_merchant.py) (idempotent checkout creation + HMAC webhook verification)
+- [`examples/node_webhook_receiver.mjs`](examples/node_webhook_receiver.mjs) (zero-dependency Node.js >= 20 timing-safe HMAC webhook receiver)
 
 ## API Reference
 
@@ -73,6 +93,7 @@ schreiner-pay derive-preview --family evm --count 3 \
 ```bash
 curl -s -X POST http://localhost:8000/api/v1/checkouts \
   -H "Content-Type: application/json" \
+  -H "Idempotency-Key: order-2026-1001" \
   -d '{
     "chain": "base",
     "asset": "USDC",
@@ -179,6 +200,8 @@ export function verifySchreinerPayWebhook(
 | `GET` | `/api/v1/webhooks/deliveries` | API Key (if set) | Inspect outbox and dead-letter queue |
 | `POST` | `/api/v1/webhooks/deliveries/{id}/replay` | API Key (if set) | Replay a failed/dead-letter webhook |
 | `GET` | `/pay/{id}` | Public | Self-hosted zero-build checkout UI |
+| `GET` | `/sandbox` | Public | Interactive watch-only checkout launcher & ledger |
+| `POST` | `/api/v1/demo/checkouts/{id}/simulate` | Demo mode only | Simulates live SSE `confirming -> confirmed` (`404` when `SCHREINER_PAY_DEMO_MODE=false`) |
 
 ## Supported Networks & Pinned Contracts
 
@@ -226,7 +249,8 @@ The test suite runs offline using deterministic mock RPC/webhook transports and 
 - Global `tx_hash` anti-replay `409 Conflict` enforcement
 - Transactional HMAC-SHA256 webhook delivery, exponential backoff retry, dead-lettering, and replay
 - Self-hosted `/pay/{id}` UI rendering, real-time `/stream` SSE delivery, and Prometheus `/metrics`
+- `Idempotency-Key` deduplication & conflict detection (`409`), webhook SSRF host blocking (`422`), HTTP security headers, `/sandbox` UI, CLI `check-config` / `verify-webhook`, and cross-language Python-to-Node.js HMAC webhook interoperability
 
 ## License
 
-MIT License. Copyright (c) 2026 Konrad Schreiner. See [LICENSE](LICENSE).
+MIT License. Copyright (c) 2026 Konrad Schreiner. See [LICENSE](LICENSE), [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [CHANGELOG.md](CHANGELOG.md).

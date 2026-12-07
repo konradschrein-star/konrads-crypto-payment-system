@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
+import ipaddress
 import json
 import secrets
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, AsyncIterator
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
-from fastapi.responses import HTMLResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from schreiner_pay import __version__
@@ -28,12 +31,14 @@ from schreiner_pay.config import Settings
 from schreiner_pay.db import Database, TxAlreadyClaimedError
 from schreiner_pay.events import CheckoutEventBus
 from schreiner_pay.hd import (
+    b58encode,
     derive_evm_address,
     derive_tron_address,
     generate_solana_reference,
 )
 from schreiner_pay.metrics import MetricsRegistry
 from schreiner_pay.qr import render_qr_svg
+from schreiner_pay.sandbox_ui import render_sandbox_html
 from schreiner_pay.verifiers import (
     CounterfeitTokenError,
     EvmVerifier,
@@ -80,18 +85,88 @@ class SubmitTxRequest(BaseModel):
 _HTTP_422 = getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422)
 
 
-def _validate_http_url(url: str | None, field_name: str) -> str | None:
+def _is_private_or_local_host(hostname: str) -> bool:
+    host = hostname.strip().lower().rstrip(".")
+    if not host:
+        return True
+    if host in ("localhost", "localhost.localdomain") or host.endswith(
+        (".local", ".internal", ".localhost")
+    ):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def _validate_http_url(
+    url: str | None,
+    field_name: str,
+    *,
+    allow_private: bool = True,
+) -> str | None:
     if url is None:
         return None
     cleaned = url.strip()
     if not cleaned:
         return None
-    if not (cleaned.startswith("https://") or cleaned.startswith("http://")):
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise HTTPException(
             status_code=_HTTP_422,
-            detail=f"{field_name} must start with http:// or https://",
+            detail=f"{field_name} must be a valid http:// or https:// URL",
+        )
+    if not allow_private and _is_private_or_local_host(parsed.hostname):
+        raise HTTPException(
+            status_code=_HTTP_422,
+            detail=(
+                f"{field_name} cannot target loopback, link-local, or private network hosts "
+                "(set SCHREINER_PAY_ALLOW_PRIVATE_WEBHOOKS=true for local development)"
+            ),
         )
     return cleaned
+
+
+def _compute_idempotency_fingerprint(
+    *,
+    chain: str,
+    asset: str,
+    amount_minor: int,
+    merchant_order_id: str | None,
+    webhook_url: str | None,
+    return_url: str | None,
+    metadata: dict[str, Any],
+) -> str:
+    canonical = json.dumps(
+        {
+            "chain": chain,
+            "asset": asset,
+            "amount_minor": amount_minor,
+            "merchant_order_id": merchant_order_id,
+            "webhook_url": webhook_url,
+            "return_url": return_url,
+            "metadata": metadata,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _synthetic_demo_tx_hash(chain_family: str) -> str:
+    if chain_family == "solana":
+        return b58encode(secrets.token_bytes(64))
+    if chain_family == "tron":
+        return secrets.token_hex(32)
+    return "0x" + secrets.token_hex(32)
 
 
 def _format_checkout_response(checkout: dict[str, Any], settings: Settings) -> dict[str, Any]:
@@ -203,6 +278,17 @@ def create_app(
     )
     app.state.schreiner_pay = runtime
 
+    @app.middleware("http")
+    async def security_headers_middleware(request: Request, call_next: Any) -> Response:
+        response: Response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+        )
+        return response
+
     def require_api_key(
         authorization: str | None = Header(default=None),
         x_api_key: str | None = Header(default=None, alias="X-API-Key"),
@@ -230,11 +316,30 @@ def create_app(
             "service": "schreiner-payment-system",
             "version": __version__,
             "watch_only": True,
+            "demo_mode": cfg.demo_mode,
+            "sandbox": "/sandbox",
             "docs": "/docs",
             "health": "/health",
             "metrics": "/metrics",
             "chains": "/api/v1/chains",
         }
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon() -> Response:
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+            '<rect width="32" height="32" rx="6" fill="#08090A"/>'
+            '<path d="M16 6l8 3.5V16c0 5.1-3.4 8.6-8 10-4.6-1.4-8-4.9-8-10V9.5L16 6z" '
+            'fill="none" stroke="#7A94B0" stroke-width="2"/>'
+            '<path d="M12.5 16l2.5 2.5 4.5-5" fill="none" stroke="#93C2A6" '
+            'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'
+            "</svg>"
+        )
+        return Response(
+            content=svg,
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
 
     @app.get("/health", tags=["system"])
     async def health() -> dict[str, Any]:
@@ -291,7 +396,10 @@ def create_app(
         tags=["checkouts"],
         dependencies=[Depends(require_api_key)],
     )
-    async def create_checkout(body: CreateCheckoutRequest) -> dict[str, Any]:
+    async def create_checkout(
+        body: CreateCheckoutRequest,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> Any:
         try:
             spec = get_chain(body.chain)
             token = spec.get_token(body.asset)
@@ -315,10 +423,43 @@ def create_app(
             )
 
         webhook_url = _validate_http_url(
-            body.webhook_url or cfg.default_webhook_url, "webhook_url"
+            body.webhook_url or cfg.default_webhook_url,
+            "webhook_url",
+            allow_private=cfg.allow_private_webhooks,
         )
-        return_url = _validate_http_url(body.return_url, "return_url")
+        return_url = _validate_http_url(body.return_url, "return_url", allow_private=True)
         expires_in = body.expires_in_seconds or cfg.default_expiry_seconds
+
+        cleaned_idem_key: str | None = None
+        idem_fingerprint: str | None = None
+        if idempotency_key is not None and idempotency_key.strip():
+            cleaned_idem_key = idempotency_key.strip()
+            if len(cleaned_idem_key) > 128:
+                raise HTTPException(
+                    status_code=_HTTP_422,
+                    detail="Idempotency-Key must be at most 128 characters",
+                )
+            idem_fingerprint = _compute_idempotency_fingerprint(
+                chain=spec.id,
+                asset=token.symbol,
+                amount_minor=amount_minor,
+                merchant_order_id=body.merchant_order_id,
+                webhook_url=webhook_url,
+                return_url=return_url,
+                metadata=body.metadata,
+            )
+            existing = db.get_checkout_by_idempotency_key(cleaned_idem_key)
+            if existing is not None:
+                if existing.get("idempotency_fingerprint") != idem_fingerprint:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Idempotency-Key was already used with different checkout parameters",
+                    )
+                return JSONResponse(
+                    status_code=status.HTTP_200_OK,
+                    content=_format_checkout_response(existing, cfg),
+                    headers={"X-Idempotency-Replayed": "true"},
+                )
 
         checkout_id = f"chk_{secrets.token_hex(8)}"
         derivation_index: int | None = None
@@ -371,6 +512,8 @@ def create_app(
             return_url=return_url,
             metadata=body.metadata,
             expires_in_seconds=expires_in,
+            idempotency_key=cleaned_idem_key,
+            idempotency_fingerprint=idem_fingerprint,
         )
 
         metrics.inc("schreiner_pay_checkouts_created_total", chain=spec.id, asset=token.symbol)
@@ -599,8 +742,67 @@ def create_app(
         return {"delivery": result}
 
     # ------------------------------------------------------------------
-    # Self-Hosted Checkout Page
+    # Self-Hosted Checkout Page & Interactive Sandbox
     # ------------------------------------------------------------------
+
+    @app.get("/sandbox", response_class=HTMLResponse, tags=["checkout-ui"])
+    async def sandbox_page() -> HTMLResponse:
+        recent = db.list_checkouts(limit=12)
+        return HTMLResponse(content=render_sandbox_html(cfg, recent))
+
+    @app.post("/api/v1/demo/checkouts/{checkout_id}/simulate", tags=["demo"])
+    async def simulate_demo_payment(checkout_id: str) -> dict[str, Any]:
+        """Step a checkout through confirming -> confirmed when SCHREINER_PAY_DEMO_MODE=true."""
+        if not cfg.demo_mode:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Demo simulation is disabled on this server",
+            )
+        checkout = db.get_checkout(checkout_id)
+        if checkout is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Checkout not found"
+            )
+        if checkout["status"] in ("confirmed", "expired"):
+            return _format_checkout_response(checkout, cfg)
+
+        spec = get_chain(checkout["chain"])
+        tx_hash = checkout.get("tx_hash") or _synthetic_demo_tx_hash(spec.family)
+        req_confs = int(checkout["required_confirmations"])
+
+        # Step 1: intermediate confirming update (when required_confirmations > 1)
+        if req_confs > 1 and checkout["status"] == "pending":
+            mid_confs = max(1, req_confs // 2)
+            mid_chk, mid_changed, _ = db.record_payment_progress(
+                checkout_id=checkout_id,
+                tx_hash=tx_hash,
+                received_minor=int(checkout["amount_minor"]),
+                confirmations=mid_confs,
+                max_webhook_attempts=cfg.webhook_max_attempts,
+            )
+            if mid_changed:
+                event_bus.publish(checkout_id, serialize_sse_payload(mid_chk))
+            await asyncio.sleep(0.35)
+
+        # Step 2: final confirmed settlement
+        prev_status = checkout["status"]
+        updated, changed, _ = db.record_payment_progress(
+            checkout_id=checkout_id,
+            tx_hash=tx_hash,
+            received_minor=int(checkout["amount_minor"]),
+            confirmations=req_confs,
+            max_webhook_attempts=cfg.webhook_max_attempts,
+        )
+        if updated["status"] == "confirmed" and prev_status != "confirmed":
+            metrics.inc(
+                "schreiner_pay_checkouts_confirmed_total",
+                chain=updated["chain"],
+                asset=updated["asset"],
+            )
+        metrics.set_gauge("schreiner_pay_active_checkouts", float(db.count_active_checkouts()))
+        if changed:
+            event_bus.publish(checkout_id, serialize_sse_payload(updated))
+        return _format_checkout_response(updated, cfg)
 
     @app.get("/pay/{checkout_id}", response_class=HTMLResponse, tags=["checkout-ui"])
     async def hosted_checkout_page(checkout_id: str) -> HTMLResponse:
@@ -609,7 +811,9 @@ def create_app(
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Checkout not found"
             )
-        html_doc = render_checkout_html(checkout, merchant_name=cfg.merchant_name)
+        html_doc = render_checkout_html(
+            checkout, merchant_name=cfg.merchant_name, demo_mode=cfg.demo_mode
+        )
         return HTMLResponse(content=html_doc)
 
     return app

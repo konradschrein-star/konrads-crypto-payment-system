@@ -55,6 +55,8 @@ class Settings:
     webhook_timeout_seconds: float = 8.0
     webhook_max_attempts: int = 6
     webhook_backoff_base_seconds: float = 5.0
+    allow_private_webhooks: bool = False
+    demo_mode: bool = False
 
     # Background workers
     enable_watcher: bool = True
@@ -135,6 +137,8 @@ class Settings:
             webhook_backoff_base_seconds=_env_float(
                 "SCHREINER_PAY_WEBHOOK_BACKOFF_BASE_SECONDS", 5.0
             ),
+            allow_private_webhooks=_env_bool("SCHREINER_PAY_ALLOW_PRIVATE_WEBHOOKS", False),
+            demo_mode=_env_bool("SCHREINER_PAY_DEMO_MODE", False),
             enable_watcher=_env_bool("SCHREINER_PAY_ENABLE_WATCHER", True),
             enable_webhook_worker=_env_bool("SCHREINER_PAY_ENABLE_WEBHOOK_WORKER", True),
             poll_interval_seconds=_env_float("SCHREINER_PAY_POLL_INTERVAL_SECONDS", 3.0),
